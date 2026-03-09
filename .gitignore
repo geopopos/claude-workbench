@@ -1,0 +1,17 @@
+# Virtual environment
+.venv/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Task data (personal, not part of the tool)
+tasks/
+activity.jsonl
+config.yml
+.lock
+
+# Editor
+*.swp
+*.swo
+*~
