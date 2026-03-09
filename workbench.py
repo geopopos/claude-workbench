@@ -18,7 +18,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.reactive import reactive
 from textual.screen import Screen
-from textual.widgets import Footer, Header, Label, Markdown, Static
+from textual.widgets import Footer, Header, Input, Label, Markdown, Select, Static
 from watchfiles import watch
 
 BOARD_DIR = Path.home() / "claude_work" / "kanban"
@@ -66,6 +66,13 @@ def get_task_detail(task_id):
     except (subprocess.TimeoutExpired, json.JSONDecodeError):
         pass
     return None
+
+
+def create_task(title, tags=None, priority="medium"):
+    cmd = f'{KBMD} create "{title}" --priority {priority}'
+    if tags:
+        cmd += f" --tags {tags}"
+    subprocess.run(cmd, shell=True, capture_output=True, timeout=5)
 
 
 def move_task(task_id, status):
@@ -292,6 +299,116 @@ class TaskDetailScreen(Screen):
             self.dismiss()
         elif not in_tmux():
             self.notify("Not in tmux", severity="error")
+
+
+# ─── New Task Screen ─────────────────────────────────────────────────────────
+
+
+PRIORITY_OPTIONS = [
+    ("Low", "low"),
+    ("Medium", "medium"),
+    ("High", "high"),
+    ("Critical", "critical"),
+]
+
+
+class NewTaskScreen(Screen):
+    """Modal dialog for creating a new task."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel"),
+    ]
+
+    CSS = """
+    NewTaskScreen {
+        align: center middle;
+    }
+
+    #new-task-container {
+        width: 60;
+        height: auto;
+        max-height: 22;
+        border: round #50fa7b;
+        background: #1e1e2e;
+        padding: 1 2;
+    }
+
+    #new-task-heading {
+        text-style: bold;
+        color: #50fa7b;
+        text-align: center;
+        margin-bottom: 1;
+    }
+
+    .field-label {
+        color: #8be9fd;
+        margin-top: 1;
+        margin-bottom: 0;
+    }
+
+    #title-input, #tags-input {
+        margin-bottom: 0;
+    }
+
+    #priority-select {
+        margin-bottom: 1;
+    }
+
+    #new-task-hint {
+        color: #6272a4;
+        text-align: center;
+        margin-top: 1;
+    }
+    """
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="new-task-container"):
+            yield Label("New Task", id="new-task-heading")
+            yield Label("Title", classes="field-label")
+            yield Input(placeholder="Task title...", id="title-input")
+            yield Label("Tags (comma-separated)", classes="field-label")
+            yield Input(placeholder="e.g. research, ppl-campaigns", id="tags-input")
+            yield Label("Priority", classes="field-label")
+            yield Select(PRIORITY_OPTIONS, value="medium", id="priority-select")
+            yield Label("Enter: create  |  Esc: cancel", id="new-task-hint")
+
+    def on_mount(self) -> None:
+        self.query_one("#title-input", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "title-input":
+            # Tab to next field
+            self.query_one("#tags-input", Input).focus()
+        elif event.input.id == "tags-input":
+            self._create_task()
+
+    def key_enter(self) -> None:
+        # If focus is on the Select or anywhere else, try to create
+        focused = self.focused
+        if focused and focused.id == "priority-select":
+            self._create_task()
+
+    def _create_task(self) -> None:
+        title = self.query_one("#title-input", Input).value.strip()
+        if not title:
+            self.notify("Title is required", severity="error")
+            self.query_one("#title-input", Input).focus()
+            return
+
+        tags_raw = self.query_one("#tags-input", Input).value.strip()
+        priority = self.query_one("#priority-select", Select).value
+
+        # Clean up tags: split on commas, strip whitespace, rejoin
+        tags = None
+        if tags_raw:
+            tag_list = [t.strip() for t in tags_raw.split(",") if t.strip()]
+            tags = ",".join(tag_list) if tag_list else None
+
+        create_task(title, tags=tags, priority=priority)
+        self.dismiss(True)
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
 
 
 # ─── Task Card ───────────────────────────────────────────────────────────────
@@ -577,10 +694,12 @@ class WorkbenchApp(App):
         self.set_timer(1.0, self.load_board)
 
     def action_new_task(self) -> None:
-        self.notify(
-            'Run: kbmd create "title" --tags project --priority medium',
-            severity="information",
-        )
+        def on_dismiss(created: bool | None) -> None:
+            if created:
+                self.notify("Task created!")
+                self.load_board()
+
+        self.push_screen(NewTaskScreen(), callback=on_dismiss)
 
     def action_move_task(self) -> None:
         task = self.get_selected_task()
